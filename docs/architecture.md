@@ -1,40 +1,31 @@
-# managed-tls
+# HTTPS on one host
 
 ```mermaid
 flowchart TD
-    Internet["Internet"]
-    NIC["Network card"]
-    Kernel["Linux kernel · TCP sockets"]
-    Systemd["systemd"]
+    Internet --> NIC[Network card] --> TCP[TCP sockets]
+    Systemd[systemd] -.->|Opens ports at startup| TCP
 
-    Internet --> NIC --> Kernel
-    Systemd -.->|Opens privileged ports at startup| Kernel
-
-    subgraph App["Application process · app user"]
-        direction TB
-        TLS["managed-tls<br/>TLS termination"]
-        HTTP["HTTP/1.1 and HTTP/2"]
-        Redirect["HTTPS and www redirects"]
-        Handler["Backend application"]
-        TLS --> HTTP
-        HTTP -->|Canonical hostname| Handler
-        HTTP -->|www| Redirect
+    subgraph App["App process · app user"]
+        TLS["managed-tls<br/>TLS handshake"] --> HTTP[HTTP/1.1 and HTTP/2]
+        HTTP -->|Canonical host| Handler[App handler]
+        HTTP -->|www| Redirect[308 redirect to HTTPS]
     end
 
-    Kernel -->|443| TLS
-    Kernel -->|80| Redirect
+    TCP -->|443| TLS
+    TCP -->|80| Redirect
+    Handler <--> DB[(App storage)]
 
-    subgraph Manager["Certificate process · separate user"]
-        Signer["Private key signing"]
-        ACME["Certificate issuance<br/>and renewal"]
+    subgraph Manager["Certificate manager · separate user"]
+        ACME[Issue and renew certificates] --> Signer[Sign TLS handshakes]
     end
 
-    TLS <-->|Local Unix socket<br/>Certificates and signatures| Signer
-    ACME --> Signer
+    TLS <-->|Unix socket| Signer
     ACME <-->|ACME| LE["Let's Encrypt"]
-
     LE -.->|TLS-ALPN-01 on port 443| NIC
-    Handler <--> DB[("App storage")]
-    Signer <--> Keys[("TLS state<br/>Private keys and certificates")]
+    Signer <--> Keys[(Private keys and certificates)]
     ACME <--> Keys
 ```
+
+The app holds session keys and reads plaintext. It can request signatures
+but cannot read the manager's private keys. If the manager stops, existing
+connections continue and new handshakes fail.

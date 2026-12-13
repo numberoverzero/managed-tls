@@ -1,31 +1,42 @@
 # managed-tls
 
-[Automatic HTTPS for Rust services](docs/architecture.md)
-
-## Setup
-
-Install [Rust](https://rustup.rs), `make` and a C compiler. Run `make check`.
-For the local ACME test, run `scripts/test-acme.sh` with Go and HTTP/2 curl.
+Serve HTTPS from a Rust app. A [separate process](docs/architecture.md)
+renews certificates and signs handshakes. Build the app and manager from
+the same revision of `managed-tls`.
 
 ## Serve
 
-Pass a Tower service such as an Axum router and a shutdown future on a
-multithreaded Tokio runtime.
+```sh
+cargo add managed-tls --git https://github.com/numberoverzero/managed-tls
+```
+
+Pass a Tower service such as an Axum router to `serve` on multithreaded Tokio.
+The shutdown future tells the server when to drain open connections.
 
 ```rust
 let server = managed_tls::Server::production("/etc/managed-tls.toml")?;
 server.serve(app, shutdown).await?;
 ```
 
-For local development, run `cargo install --locked --path crates/manager`.
-From the app directory, run `managed-tls-manager localhost` and use
-`managed_tls::Server::localhost().await?`. Trust
+## Localhost
+
+Run `cargo install --locked --path crates/manager` from this repo.
+Run `managed-tls-manager localhost` from your app directory.
+Use `managed_tls::Server::localhost().await?` and trust
 `target/managed-tls/localhost.pem` for `https://localhost:8443`.
 
-## Install
+## Install on Linux
 
-1. Point the domains at the host, including `www` if enabled.
-2. Fill in `/etc/managed-tls.toml` from [config.example.toml](config.example.toml).
-   Both services need read access.
-3. Run `sudo scripts/install.sh myapp` for an existing unprivileged
-   `myapp.service`. This restarts the app and certificate manager.
+1. Point each domain at the host. Include `www` for redirects.
+2. Copy [config.example.toml](config.example.toml) to `/etc/managed-tls.toml`.
+   Edit it and give both services read access.
+3. Run `cargo build --release --locked -p managed-tls-manager`.
+4. Run `sudo scripts/install.sh myapp` for an existing unprivileged systemd
+   service named `myapp.service`. The installer restarts both services.
+
+## Develop
+
+Install [Rust](https://rustup.rs), `make` and a C compiler. Run `make check`.
+It formats the workspace and installs the pre-commit hook unless you already
+set `core.hooksPath`.
+Run `scripts/test-acme.sh` with Go and HTTP/2 curl to test issuance locally.
