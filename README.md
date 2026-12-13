@@ -22,8 +22,8 @@ server.serve(app, shutdown).await?;
 
 Run `cargo install --locked --path crates/manager` from this repo.
 Run `managed-tls-manager localhost` from your app directory.
-Use `managed_tls::Server::localhost().await?` and trust
-`target/managed-tls/localhost.pem` for `https://localhost:8443`.
+Choose a port with `managed_tls::Server::localhost(8443).await?`.
+Trust `target/managed-tls/localhost.pem` for `https://localhost:8443`.
 
 ## Install on Linux
 

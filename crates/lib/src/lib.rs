@@ -71,10 +71,11 @@ impl Server {
         Ok(Self::new(config.clone(), config.socket(), https, redirect))
     }
 
-    /// Bind https://localhost:8443 using the local certificate manager.
-    pub async fn localhost() -> Result<Self> {
+    /// Bind HTTPS on the IPv4 loopback interface using the local certificate manager.
+    pub async fn localhost(port: u16) -> Result<Self> {
+        ensure!(port != 0, "choose a nonzero localhost port");
         let config = Arc::new(Config::localhost());
-        let https = TcpListener::bind(("127.0.0.1", 8443)).await?;
+        let https = TcpListener::bind(("127.0.0.1", port)).await?;
         Ok(Self::new(config.clone(), config.socket(), https, None))
     }
 
@@ -171,6 +172,15 @@ mod tests {
     use super::*;
     use std::net::{TcpListener, TcpStream, UdpSocket};
     use std::os::fd::AsRawFd;
+
+    #[tokio::test]
+    async fn localhost_requires_the_requested_port() -> Result<()> {
+        let occupied = TcpListener::bind("127.0.0.1:0")?;
+        let port = occupied.local_addr()?.port();
+        assert!(Server::localhost(0).await.is_err());
+        assert!(Server::localhost(port).await.is_err());
+        Ok(())
+    }
 
     #[test]
     fn require_a_listening_tcp_socket() -> Result<()> {
