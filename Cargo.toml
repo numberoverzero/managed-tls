@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/lib"]
+members = ["crates/core", "crates/lib", "crates/manager"]
 
 [workspace.package]
 version = "0.1.0"
@@ -8,17 +8,23 @@ edition = "2024"
 
 [workspace.dependencies]
 managed-tls-core = { path = "crates/core" }
+managed-tls = { path = "crates/lib" }
 
 anyhow = "1"
 http = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+instant-acme = "0.8.6"
+pem = "4"
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 rustls = "0.23.49"
 sd-listen-fds = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "io-util", "sync"] }
 tokio-rustls = "0.26"
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 tower = { version = "0.5", features = ["util"] }
+x509-parser = "0.18"

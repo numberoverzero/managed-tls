@@ -1,0 +1,25 @@
+[package]
+name = "managed-tls-manager"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+managed-tls-core.workspace = true
+anyhow.workspace = true
+instant-acme.workspace = true
+pem.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tempfile.workspace = true
+x509-parser.workspace = true
+
+[dev-dependencies]
+managed-tls = { workspace = true, features = ["testing"] }
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+tokio-rustls.workspace = true
+tower.workspace = true
