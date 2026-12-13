@@ -1,0 +1,4 @@
+domains = ["example.org"]
+email = "admin@example.org"
+state = "/var/lib/managed-tls"
+redirect_www = true

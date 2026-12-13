@@ -1,0 +1,23 @@
+[Unit]
+Description=HTTPS certificate manager
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/managed-tls-manager /etc/managed-tls.toml
+User=managed-tls
+Group=managed-tls
+RuntimeDirectory=managed-tls
+RuntimeDirectoryMode=0750
+StateDirectory=managed-tls
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=full
+ProtectHome=yes
+CapabilityBoundingSet=
+LimitCORE=0

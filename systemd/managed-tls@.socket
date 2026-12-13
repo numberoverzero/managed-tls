@@ -1,0 +1,13 @@
+[Unit]
+Description=HTTP and HTTPS sockets for %i
+Wants=managed-tls.service
+Before=managed-tls.service
+
+[Socket]
+ListenStream=80
+ListenStream=443
+BindIPv6Only=both
+Service=%i.service
+
+[Install]
+WantedBy=sockets.target
