@@ -5,6 +5,7 @@ members = ["crates/core", "crates/lib", "crates/manager"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 
 [workspace.dependencies]
 managed-tls-core = { path = "crates/core" }
