@@ -10,41 +10,32 @@ use rcgen::{CertificateParams, CustomExtension, DistinguishedName, KeyPair};
 
 use super::{Config, Keys, Kind, write_private};
 
-pub async fn issue(config: &Config, keys: &Keys, key: &KeyPair) -> Result<String> {
-    let account = account(config, Account::builder()?, LetsEncrypt::Production.url()).await?;
-    order(&account, config.names(), keys, key).await
+pub async fn connect(config: &Config) -> Result<Account> {
+    account(config, Account::builder()?, LetsEncrypt::Production.url()).await
 }
 
-#[cfg(test)]
-pub(super) async fn issue_pebble(
+pub(super) async fn account(
     config: &Config,
-    keys: &Keys,
-    key: &KeyPair,
+    builder: AccountBuilder,
     directory: &str,
-    root: &std::path::Path,
-) -> Result<String> {
-    let account = account(config, Account::builder_with_root(root)?, directory).await?;
-    order(&account, config.names(), keys, key).await
-}
-
-async fn account(config: &Config, builder: AccountBuilder, directory: &str) -> Result<Account> {
+) -> Result<Account> {
     let path = config.state.join("account.json");
     match fs::read(&path) {
         Ok(data) => {
             let saved: serde_json::Value =
                 serde_json::from_slice(&data).context("invalid ACME account")?;
-            // The client follows the directory URL embedded in saved credentials.
+            // The client follows the saved directory URL.
             ensure!(
                 saved["directory"] == directory,
-                "wrong ACME account directory"
+                "ACME account belongs to another directory"
             );
             return builder
                 .from_credentials(serde_json::from_value(saved)?)
                 .await
-                .context("restore ACME account");
+                .context("cannot restore ACME account");
         }
         Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => return Err(e).context("read ACME account"),
+        Err(e) => return Err(e).context("cannot read ACME account"),
     }
 
     let (account, credentials) = builder
@@ -58,12 +49,12 @@ async fn account(config: &Config, builder: AccountBuilder, directory: &str) -> R
             None,
         )
         .await
-        .context("register ACME account")?;
-    write_private(&path, &serde_json::to_vec(&credentials)?).context("save ACME account")?;
+        .context("cannot register ACME account")?;
+    write_private(&path, &serde_json::to_vec(&credentials)?).context("cannot save ACME account")?;
     Ok(account)
 }
 
-async fn order(
+pub async fn order(
     account: &Account,
     names: Vec<String>,
     keys: &Keys,

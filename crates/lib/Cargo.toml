@@ -16,6 +16,7 @@ hyper.workspace = true
 hyper-util.workspace = true
 rustls.workspace = true
 sd-listen-fds.workspace = true
+socket2.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
 tower.workspace = true

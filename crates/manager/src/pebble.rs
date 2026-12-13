@@ -35,26 +35,26 @@ async fn issue_and_rotate_while_serving() -> Result<()> {
     });
     tokio::spawn(server.serve(app, std::future::pending()));
 
+    let connect = async || {
+        let builder = instant_acme::Account::builder_with_root(pebble.join("ca.pem"))?;
+        acme::account(&config, builder, "https://127.0.0.1:14000/dir").await
+    };
+    let account = connect().await?;
+    let mut session = Some(account.clone());
     let mut previous = None;
     for kind in [Kind::Ec, Kind::Rsa, Kind::Ec] {
-        let key = kind.generate()?;
-        let chain = acme::issue_pebble(
-            &config,
-            &keys,
-            &key,
-            "https://127.0.0.1:14000/dir",
-            &pebble.join("ca.pem"),
-        )
-        .await?;
-        keys.install(kind, kind.store(&config, &key, &chain)?);
+        let identity = super::issue(&config, &keys, kind, &mut session).await?;
+        let issued = identity.key.clone();
+        keys.install(kind, identity);
 
         let leaf = request(&pebble.join("root.pem"), kind)?;
-        assert_eq!(leaf, CertificateDer::from_pem_slice(chain.as_bytes())?);
+        assert_eq!(&leaf, issued.end_entity_cert()?);
         if matches!(kind, Kind::Ec) {
             assert_ne!(previous.as_ref(), Some(&leaf));
             previous = Some(leaf);
         }
     }
+    assert_eq!(connect().await?.id(), account.id());
     Ok(())
 }
 

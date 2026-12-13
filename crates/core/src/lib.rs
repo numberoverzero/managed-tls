@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -53,15 +55,18 @@ impl Config {
             domain.make_ascii_lowercase();
             ensure!(
                 !config.redirect_www || !domain.starts_with("www."),
-                "expected bare domain"
+                "remove www. from {domain} when redirect_www is on"
             );
         }
         let names = config.names();
-        ensure!((1..=100).contains(&names.len()), "expected 1 to 100 names");
+        ensure!(
+            (1..=100).contains(&names.len()),
+            "configure 1 to 100 names including www aliases"
+        );
         let mut seen = HashSet::new();
-        for name in names {
-            ensure!(valid_domain(&name), "invalid domain {name}");
-            ensure!(seen.insert(name), "duplicate domain");
+        for name in &names {
+            ensure!(valid_domain(name), "invalid domain {name}");
+            ensure!(seen.insert(name), "duplicate domain {name}");
         }
         Ok(config)
     }

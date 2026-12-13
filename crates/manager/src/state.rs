@@ -22,7 +22,8 @@ pub fn open(config: &Config) -> Result<File> {
     let dir = File::open(&config.state)?;
     ensure!(
         dir.metadata()?.mode() & 0o077 == 0,
-        "state directory must be private"
+        "set permissions on {} to 0700",
+        config.state.display()
     );
     dir.try_lock().context("cannot lock state directory")?;
     Ok(dir)
@@ -42,6 +43,15 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
 pub enum Kind {
     Ec,
     Rsa,
+}
+
+impl std::fmt::Display for Kind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Ec => "ECDSA P-384",
+            Self::Rsa => "RSA-3072",
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -86,6 +96,7 @@ impl Kind {
 
     fn parse(self, config: &Config, pem: &[u8]) -> Result<Option<Identity>> {
         let chain = CertificateDer::pem_slice_iter(pem).collect::<Result<Vec<_>, _>>()?;
+        managed_tls_core::wire::validate_chain(&chain).context("invalid certificate chain size")?;
         let private = PrivateKeyDer::from_pem_slice(pem)?;
         let key = CertifiedKey::from_der(chain, private, &aws_lc_rs::default_provider())?;
         let certificates = key
@@ -104,7 +115,7 @@ impl Kind {
             (PublicKey::RSA(_), Self::Rsa) => public.key_size() == 3072,
             _ => false,
         };
-        ensure!(matches, "unexpected certificate key type or size");
+        ensure!(matches, "expected {self} certificate");
 
         let names = config.names();
         let san = leaf
@@ -138,7 +149,7 @@ impl Kind {
 }
 
 pub fn certified(key: &KeyPair, cert: Certificate) -> Result<Arc<CertifiedKey>> {
-    // The challenge's critical acmeIdentifier extension isn't a WebPKI extension.
+    // WebPKI rejects the challenge's critical acmeIdentifier extension.
     let private = PrivateKeyDer::Pkcs8(key.serialized_der().into());
     let signer = aws_lc_rs::sign::any_supported_type(&private)?;
     Ok(Arc::new(CertifiedKey::new(vec![cert.into()], signer)))
@@ -213,6 +224,10 @@ mod tests {
         assert!(kind.store(&config, &key, &invalid_chain).is_err());
         assert!(
             kind.store(&config, &kind.generate()?, &original.pem())
+                .is_err()
+        );
+        assert!(
+            kind.store(&config, &key, &original.pem().repeat(17))
                 .is_err()
         );
         let wrong_size = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;

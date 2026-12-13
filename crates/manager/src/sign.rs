@@ -3,9 +3,10 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use managed_tls_core::wire::{self, Select, Selected};
+use managed_tls_core::wire::{self, Select};
 use rustls::SignatureScheme;
 use rustls::sign::{CertifiedKey, Signer};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
@@ -99,18 +100,18 @@ pub async fn serve(listener: UnixListener, keys: Arc<Keys>, config: Arc<Config>)
 }
 
 async fn sign(mut socket: UnixStream, keys: &Keys, config: &Config) -> Result<()> {
-    let hello: Select = wire::recv(&mut socket).await?;
+    let hello = Select::recv(&mut socket).await?;
     ensure!(config.canonical(&hello.name).is_some(), "unknown name");
     let (key, signer) = keys.select(hello).context("no matching key")?;
-    let selected = Selected {
-        chain: key.cert.iter().map(|c| c.to_vec()).collect(),
-        scheme: signer.scheme().into(),
-    };
-    wire::send(&mut socket, &selected).await?;
-    let message: Vec<u8> = wire::recv(&mut socket).await?;
+    wire::send_chain(&mut socket, signer.scheme().into(), &key.cert).await?;
+    let n = socket.read_u16().await?;
+    // TLS 1.2 with P-384 signs two randoms, four parameter bytes and the EC point.
+    ensure!(n <= 64 + 4 + 97, "oversized handshake");
+    let mut message = vec![0; n as usize];
+    socket.read_exact(&mut message).await?;
     ensure!(server_handshake(&message), "expected TLS server signature");
     let signature = signer.sign(&message)?;
-    wire::send(&mut socket, &signature).await?;
+    socket.write_all(&wire::frame(&signature)?).await?;
     Ok(())
 }
 
@@ -164,16 +165,23 @@ mod tests {
         };
         let keys = Keys::default();
         crate::localhost(&config, &keys)?;
-        let (mut client, server) = UnixStream::pair()?;
-        let request = async {
-            wire::send(&mut client, &select(false)).await?;
-            let _: Selected = wire::recv(&mut client).await?;
-            wire::send(&mut client, &b"unrelated data").await?;
-            assert!(wire::recv::<Vec<u8>>(&mut client).await.is_err());
-            Ok::<_, anyhow::Error>(())
-        };
-        let (result, response) = tokio::join!(sign(server, &keys, &config), request);
-        assert!(result.is_err());
-        response
+        let (client, server) = UnixStream::pair()?;
+        let request = tokio::task::spawn_blocking(move || -> Result<()> {
+            use std::io::Write;
+            let mut client = client.into_std()?;
+            client.set_nonblocking(false)?;
+            let request = select(false);
+            client.write_all(&Select::encode(
+                &request.name,
+                false,
+                request.schemes.into_iter(),
+            )?)?;
+            wire::recv_chain(&mut client)?;
+            client.write_all(&wire::frame(b"unrelated data")?)?;
+            assert!(wire::recv(&mut client).is_err());
+            Ok(())
+        });
+        assert!(sign(server, &keys, &config).await.is_err());
+        request.await?
     }
 }

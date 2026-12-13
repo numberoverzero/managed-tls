@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 mod acme;
 #[cfg(test)]
 mod local;
@@ -14,6 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
+use instant_acme::Account;
 use managed_tls_core::Config;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::time::{Instant, sleep, timeout};
@@ -24,8 +27,9 @@ use state::{Kind, write_private};
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let path = args.next().context("expected a config path or localhost")?;
-    ensure!(args.next().is_none(), "expected a single argument");
+    let usage = "usage: managed-tls-manager <config path | localhost>";
+    let path = args.next().context(usage)?;
+    ensure!(args.next().is_none(), usage);
     let config = Arc::new(if path == "localhost" {
         Config::localhost()
     } else {
@@ -40,14 +44,14 @@ async fn main() -> Result<()> {
             match kind.load(&config) {
                 Ok(Some(identity)) => keys.install(kind, identity),
                 Ok(None) => {}
-                Err(e) => eprintln!("cannot load {kind:?} certificate: {e:#}"),
+                Err(e) => eprintln!("cannot load {kind} certificate: {e:#}"),
             }
         }
     }
 
     let listener = bind(&config.socket()).await?;
     tokio::select! {
-        result = sign::serve(listener, keys.clone(), config.clone()) => result,
+        result = tokio::spawn(sign::serve(listener, keys.clone(), config.clone())) => result?,
         result = renew(&config, &keys), if !config.is_local() => result,
     }
 }
@@ -102,21 +106,22 @@ async fn renew(config: &Config, keys: &Keys) -> Result<()> {
         (Kind::Rsa, Instant::now(), 0u32),
     ];
     loop {
+        let mut account = None;
         for (kind, next, failures) in &mut attempts {
             if *next > Instant::now() || !keys.due(*kind) {
                 continue;
             }
-            match issue(config, keys, *kind).await {
+            match issue(config, keys, *kind, &mut account).await {
                 Ok(identity) => {
                     keys.install(*kind, identity);
                     *failures = 0;
-                    eprintln!("{kind:?} certificate installed");
+                    eprintln!("installed {kind} certificate");
                 }
                 Err(e) => {
                     let delay = Duration::from_secs((300 << *failures).min(3600));
                     *next = Instant::now() + delay;
                     *failures = (*failures + 1).min(4);
-                    eprintln!("{kind:?} renewal failed, retrying in {delay:?}: {e:#}");
+                    eprintln!("cannot renew {kind} certificate: {e:#}. Retrying in {delay:?}");
                 }
             }
         }
@@ -124,9 +129,21 @@ async fn renew(config: &Config, keys: &Keys) -> Result<()> {
     }
 }
 
-async fn issue(config: &Config, keys: &Keys, kind: Kind) -> Result<state::Identity> {
+async fn issue(
+    config: &Config,
+    keys: &Keys,
+    kind: Kind,
+    account: &mut Option<Account>,
+) -> Result<state::Identity> {
     let key = tokio::task::spawn_blocking(move || kind.generate()).await??;
-    let chain = timeout(Duration::from_secs(300), acme::issue(config, keys, &key)).await??;
+    let chain = timeout(Duration::from_secs(300), async {
+        let client = match account {
+            Some(client) => client,
+            None => account.insert(acme::connect(config).await?),
+        };
+        acme::order(client, config.names(), keys, &key).await
+    })
+    .await??;
     kind.store(config, &key, &chain)
 }
 

@@ -1,5 +1,7 @@
 //! Automatic HTTPS for Rust services.
 
+#![forbid(unsafe_code)]
+
 mod http;
 mod tls;
 
@@ -22,7 +24,19 @@ use tower::{BoxError, Service};
 use http::Protocol;
 use tls::Tls;
 
-/// One site and one application. Only HTTPS requests reach the service.
+fn listener(fd: std::os::fd::OwnedFd) -> Result<std::net::TcpListener> {
+    let socket = socket2::Socket::from(fd);
+    socket.set_cloexec(true)?;
+    #[cfg(target_os = "linux")]
+    ensure!(
+        socket.is_listener()? && socket.protocol()? == Some(socket2::Protocol::TCP),
+        "systemd must pass a listening TCP socket"
+    );
+    socket.set_nonblocking(true)?;
+    Ok(socket.into())
+}
+
+/// Serve one application over HTTPS.
 pub struct Server {
     config: Arc<Config>,
     tls: Arc<Tls>,
@@ -31,26 +45,26 @@ pub struct Server {
 }
 
 impl Server {
-    /// Take systemd's listening sockets for port 443 and optionally port 80.
+    /// Use the sockets systemd opens on port 443 and optionally port 80.
     pub fn production(path: impl AsRef<Path>) -> Result<Self> {
         let config = Arc::new(Config::load(path.as_ref())?);
-        // Inherited descriptors transfer ownership once per process.
+        // Only one server can own the inherited sockets.
         static TAKEN: AtomicBool = AtomicBool::new(false);
         ensure!(
             !TAKEN.swap(true, Ordering::Relaxed),
-            "listeners already taken"
+            "call Server::production only once"
         );
         let mut https = None;
         let mut redirect = None;
         for (_, fd) in sd_listen_fds::get()? {
-            let tcp = std::net::TcpListener::from(fd);
-            let slot = match tcp.local_addr()?.port() {
+            let tcp = listener(fd.into_std())?;
+            let port = tcp.local_addr()?.port();
+            let slot = match port {
                 443 => &mut https,
                 80 => &mut redirect,
                 port => bail!("unexpected listener on {port}"),
             };
-            ensure!(slot.is_none(), "duplicate listener");
-            tcp.set_nonblocking(true)?;
+            ensure!(slot.is_none(), "duplicate listener on port {port}");
             *slot = Some(TcpListener::from_std(tcp)?);
         }
         let https = https.context("expected a systemd listener on port 443")?;
@@ -117,6 +131,7 @@ impl Server {
                 result = accept(|| self.https.accept()) => (result, true),
                 result = accept(&redirect) => (result, false),
             };
+            let _ = tcp.set_nodelay(true);
             let tls = self.tls.clone();
             let config = self.config.clone();
             let app = app.clone();
@@ -147,6 +162,38 @@ impl Server {
             while connections.join_next().await.is_some() {}
         })
         .await;
+        Ok(())
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::net::{TcpListener, TcpStream, UdpSocket};
+    use std::os::fd::AsRawFd;
+
+    #[test]
+    fn require_a_listening_tcp_socket() -> Result<()> {
+        let tcp = TcpListener::bind("127.0.0.1:0")?;
+        let stream = TcpStream::connect(tcp.local_addr()?)?;
+        let peer = stream.local_addr()?;
+        assert!(listener(stream.into()).is_err());
+        assert!(listener(UdpSocket::bind("127.0.0.1:0")?.into()).is_err());
+        assert_eq!(listener(tcp.into())?.accept()?.0.peer_addr()?, peer);
+        Ok(())
+    }
+
+    #[test]
+    fn child_processes_do_not_inherit_listeners() -> Result<()> {
+        let tcp = TcpListener::bind("127.0.0.1:0")?;
+        socket2::SockRef::from(&tcp).set_cloexec(false)?;
+        let tcp = listener(tcp.into())?;
+        let path = format!("/proc/self/fd/{}", tcp.as_raw_fd());
+        let output = std::process::Command::new("readlink").arg(&path).output()?;
+        assert_ne!(
+            output.stdout.trim_ascii(),
+            std::fs::read_link(path)?.as_os_str().as_encoded_bytes()
+        );
         Ok(())
     }
 }

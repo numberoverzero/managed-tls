@@ -1,15 +1,15 @@
-use std::io;
+use std::io::{self, BufReader, Write};
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use managed_tls_core::wire::{self, Select, Selected};
+use managed_tls_core::wire::{self, Select};
 use rustls::server::{Acceptor, ClientHello, ResolvesServerCert};
 use rustls::sign::{CertifiedKey, Signer, SigningKey};
 use rustls::{Error, ServerConfig, SignatureAlgorithm, SignatureScheme};
-use tokio::net::{TcpStream, UnixStream};
-use tokio::sync::Mutex;
-use tokio::time::timeout;
+use socket2::{Domain, SockAddr, Socket, Type};
+use tokio::net::TcpStream;
 use tokio_rustls::LazyConfigAcceptor;
 use tokio_rustls::server::TlsStream;
 
@@ -78,43 +78,35 @@ impl ResolvesServerCert for Resolver {
             None if !self.challenge => &self.config.domains[0],
             _ => return None,
         };
-        let select = Select {
-            name: name.to_ascii_lowercase(),
-            challenge: self.challenge,
-            schemes: hello
-                .signature_schemes()
-                .iter()
-                .copied()
-                .map(u16::from)
-                .collect(),
-        };
-        let (socket, selected) = exchange(async {
-            let mut socket = UnixStream::connect(&self.socket).await?;
-            wire::send(&mut socket, &select).await?;
-            let selected: Selected = wire::recv(&mut socket).await?;
-            Ok((socket, selected))
-        })
-        .ok()?;
-        let key = RemoteKey {
-            socket: Arc::new(Mutex::new(socket)),
-            scheme: selected.scheme.into(),
-        };
-        let chain = selected.chain.into_iter().map(Into::into).collect();
-        Some(Arc::new(CertifiedKey::new(chain, Arc::new(key))))
+        let schemes = hello.signature_schemes().iter().copied().map(u16::from);
+        let request = Select::encode(name, self.challenge, schemes).ok()?;
+        tokio::task::block_in_place(|| self.select(&request)).ok()
     }
 }
 
-// Rustls calls the resolver and signer synchronously, including on a HelloRetryRequest.
-fn exchange<T>(operation: impl Future<Output = io::Result<T>>) -> io::Result<T> {
-    tokio::task::block_in_place(|| {
-        tokio::runtime::Handle::current()
-            .block_on(async { timeout(Duration::from_secs(3), operation).await? })
-    })
+// Rustls calls the resolver and signer synchronously. Bound both waits.
+impl Resolver {
+    fn select(&self, request: &[u8]) -> io::Result<Arc<CertifiedKey>> {
+        const WAIT: Duration = Duration::from_secs(3);
+        let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
+        socket.connect_timeout(&SockAddr::unix(&self.socket)?, WAIT)?;
+        socket.set_read_timeout(Some(WAIT))?;
+        socket.set_write_timeout(Some(WAIT))?;
+        let mut socket = UnixStream::from(socket);
+        socket.write_all(request)?;
+        let (scheme, chain) = wire::recv_chain(&mut BufReader::with_capacity(4096, &socket))?;
+        let key = RemoteKey {
+            socket: Arc::new(socket),
+            scheme: scheme.into(),
+        };
+        let chain = chain.into_iter().map(Into::into).collect();
+        Ok(Arc::new(CertifiedKey::new(chain, Arc::new(key))))
+    }
 }
 
 #[derive(Clone, Debug)]
 struct RemoteKey {
-    socket: Arc<Mutex<UnixStream>>,
+    socket: Arc<UnixStream>,
     scheme: SignatureScheme,
 }
 
@@ -135,10 +127,10 @@ impl SigningKey for RemoteKey {
 
 impl Signer for RemoteKey {
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
-        exchange(async {
-            let mut socket = self.socket.lock().await;
-            wire::send(&mut socket, &message).await?;
-            wire::recv(&mut socket).await
+        tokio::task::block_in_place(|| {
+            let mut socket = &*self.socket;
+            socket.write_all(&wire::frame(message)?)?;
+            wire::recv(&mut BufReader::with_capacity(512, socket))
         })
         .map_err(|e| Error::General(format!("TLS signing failed: {e}")))
     }

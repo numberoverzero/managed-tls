@@ -5,7 +5,7 @@ use std::time::Duration;
 use ::http::header::{HOST, LOCATION};
 use ::http::{HeaderValue, Request, Response, StatusCode};
 use http_body_util::{Either, Empty};
-use hyper::body::{Body, Incoming};
+use hyper::body::{Body, Bytes, Incoming};
 use hyper::server::conn::{http1, http2};
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
@@ -47,17 +47,20 @@ where
     B::Error: Into<BoxError>,
 {
     let service = service_fn(move |request| {
-        let route = redirect(&request, protocol, &config);
-        let app = app.clone();
+        let route = match redirect(&request, protocol, &config) {
+            Ok(None) => Ok(app.clone()),
+            Ok(Some(location)) => Err((StatusCode::PERMANENT_REDIRECT, Some(location))),
+            Err(status) => Err((status, None)),
+        };
         async move {
+            let (status, location) = match route {
+                Ok(app) => return app.oneshot(request).await.map(|r| r.map(Either::Left)),
+                Err(reply) => reply,
+            };
             let mut response = Response::new(Either::Right(Empty::<B::Data>::new()));
-            match route {
-                Ok(None) => return app.oneshot(request).await.map(|r| r.map(Either::Left)),
-                Ok(Some(location)) => {
-                    *response.status_mut() = StatusCode::PERMANENT_REDIRECT;
-                    response.headers_mut().insert(LOCATION, location);
-                }
-                Err(status) => *response.status_mut() = status,
+            *response.status_mut() = status;
+            if let Some(location) = location {
+                response.headers_mut().insert(LOCATION, location);
             }
             Ok(response)
         }
@@ -135,7 +138,7 @@ fn redirect<T>(
         return Ok(None);
     }
     let path = uri.path_and_query().ok_or(StatusCode::BAD_REQUEST)?;
-    HeaderValue::from_str(&format!("https://{canonical}{path}"))
+    HeaderValue::from_maybe_shared(Bytes::from(format!("https://{canonical}{path}")))
         .map(Some)
         .map_err(|_| StatusCode::BAD_REQUEST)
 }
