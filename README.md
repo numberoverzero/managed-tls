@@ -18,10 +18,26 @@ let server = managed_tls::Server::production("/etc/managed-tls.toml")?;
 server.serve(app, shutdown).await?;
 ```
 
+## Manager
+
+Add these dependencies to a separate binary crate in your workspace.
+The examples call its executable `managed-tls-manager`.
+
+```sh
+cargo add managed-tls-manager --git https://github.com/numberoverzero/managed-tls
+cargo add anyhow
+```
+
+```rust
+fn main() -> anyhow::Result<()> {
+    managed_tls_manager::run()
+}
+```
+
 ## Localhost
 
-Run `cargo install --locked --path crates/manager` from this repo.
-Run `managed-tls-manager localhost` from your app directory.
+Run `cargo build --workspace`, then `target/debug/managed-tls-manager localhost`
+from your app directory.
 Choose a port with `managed_tls::Server::localhost(8443).await?`.
 Trust `target/managed-tls/localhost.pem` for `https://localhost:8443`.
 
@@ -30,9 +46,10 @@ Trust `target/managed-tls/localhost.pem` for `https://localhost:8443`.
 1. Point each domain at the host. Include `www` for redirects.
 2. Copy [config.example.toml](config.example.toml) to `/etc/managed-tls.toml`.
    Edit it and give both services read access.
-3. Run `cargo build --release --locked -p managed-tls-manager`.
-4. Run `sudo scripts/install.sh myapp` for an existing unprivileged systemd
-   service named `myapp.service`. The installer restarts both services.
+3. Build with `cargo build --release --locked --workspace`.
+4. Run `sudo target/release/managed-tls-manager install myapp` on the host.
+   Use an existing unprivileged systemd service named `myapp.service`.
+   The installer restarts both services.
 
 ## Develop
 

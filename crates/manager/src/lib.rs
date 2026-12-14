@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 mod acme;
+#[cfg(target_os = "linux")]
+mod install;
 #[cfg(test)]
 mod local;
 #[cfg(test)]
@@ -24,18 +26,28 @@ use tokio::time::{Instant, sleep, timeout};
 use sign::Keys;
 use state::{Kind, write_private};
 
-/// Run the certificate manager as a standalone process.
-#[tokio::main]
-pub async fn run() -> Result<()> {
+/// Run the certificate manager CLI as a standalone process.
+pub fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "usage: managed-tls-manager <config path | localhost>";
+    let usage = "usage: managed-tls-manager <config path | localhost | install SERVICE>";
     let path = args.next().context(usage)?;
+    #[cfg(target_os = "linux")]
+    if path == "install" {
+        let app = args.next().context(usage)?;
+        ensure!(args.next().is_none(), usage);
+        return install::install(app.to_str().context(usage)?);
+    }
     ensure!(args.next().is_none(), usage);
-    let config = Arc::new(if path == "localhost" {
+    let config = if path == "localhost" {
         Config::localhost()
     } else {
         Config::load(Path::new(&path))?
-    });
+    };
+    serve(Arc::new(config))
+}
+
+#[tokio::main]
+async fn serve(config: Arc<Config>) -> Result<()> {
     let _lock = state::open(&config)?;
     let keys = Arc::new(Keys::default());
     if config.is_local() {
